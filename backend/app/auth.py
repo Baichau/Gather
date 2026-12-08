@@ -18,13 +18,20 @@ def validate_init_data(init_data: str) -> dict:
     calculated = hmac.new(secret_key, check_string.encode(), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(calculated, received_hash):
         raise HTTPException(401, "Invalid Telegram signature")
-    auth_date = int(fields.get("auth_date", "0"))
+    try:
+        auth_date = int(fields.get("auth_date", "0"))
+    except (TypeError, ValueError):
+        raise HTTPException(401, "Telegram login data is invalid")
     if abs(time.time() - auth_date) > settings.telegram_init_data_max_age_seconds:
         raise HTTPException(401, "Telegram login has expired; reopen Gather")
     try:
         user = json.loads(fields["user"])
-    except Exception:
+        telegram_id = int(user["id"])
+        if not telegram_id:
+            raise ValueError
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError):
         raise HTTPException(401, "Telegram user data is missing")
+    user["id"] = telegram_id
     return user
 
 def current_user(
@@ -41,6 +48,20 @@ def current_user(
                         first_name=tg.get("first_name", "Telegram user"),
                         language=(tg.get("language_code") or "ru")[:2])
             db.add(user); db.commit(); db.refresh(user)
+        else:
+            changed = False
+            if tg.get("username") is not None:
+                next_username = tg.get("username")
+                if user.username != next_username:
+                    user.username = next_username
+                    changed = True
+            if tg.get("first_name"):
+                next_name = tg.get("first_name")
+                if user.first_name != next_name:
+                    user.first_name = next_name
+                    changed = True
+            if changed:
+                db.commit()
         if user.is_blocked:
             raise HTTPException(403, "Account unavailable")
         return user
